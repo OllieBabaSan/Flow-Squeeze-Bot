@@ -19,16 +19,21 @@ async function pushLatest() {
       'oai-sites-authorization': `Bearer ${sitesToken}`,
     },
     body,
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`dashboard push HTTP ${response.status}`);
   lastPushedAt = feed.generatedAt;
-  console.log(`pushed ${lastPushedAt} active=${feed.activeCount}`);
+  return feed;
 }
 
 console.log('breakout dashboard publisher started');
 for (;;) {
-  try { await pushLatest(); }
-  catch (error) { console.error(`push_failed ${error.message || error}`); }
+  const startedAt = performance.now();
+  try {
+    const feed = await pushLatest();
+    if (feed) console.log(`pushed ${feed.generatedAt} active=${feed.activeCount} durationMs=${Math.round(performance.now() - startedAt)}`);
+  } catch (error) {
+    console.error(`push_failed ${error.message || error} durationMs=${Math.round(performance.now() - startedAt)}`);
+  }
   await new Promise(resolve => setTimeout(resolve, 5_000));
 }
