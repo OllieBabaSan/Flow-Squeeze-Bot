@@ -142,13 +142,16 @@ async function markets(now) {
     ['Bybit', async () => { const r = await fetch('https://api.bybit.com/v5/market/tickers?category=linear', { signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return normalizeBybitMarkets(await r.json(), now); }],
     ['Hyperliquid', async () => {
       const remaining = hyperliquidBackoff.remainingMs(now);
-      if (remaining) throw new Error(`rate-limit backoff ${Math.ceil(remaining / 1000)}s`);
+      if (remaining) {
+        const error = new Error(`rate-limit backoff ${Math.ceil(remaining / 1000)}s`);
+        error.backoffRemainingMs = remaining;
+        throw error;
+      }
       const r = await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'metaAndAssetCtxs' }), signal: AbortSignal.timeout(12000) });
       if (!r.ok) {
-        hyperliquidBackoff.reject(r.status, r.headers.get('retry-after'), now);
+        hyperliquidBackoff.reject(r.status, r.headers.get('retry-after'), Date.now());
         throw new Error(`HTTP ${r.status}`);
       }
-      hyperliquidBackoff.success();
       return normalizeHyperliquidMarkets(await r.json(), now);
     }],
   ];
@@ -160,7 +163,7 @@ async function markets(now) {
   const rows = results.flatMap(result => result.status === 'fulfilled' ? result.value.rows : []);
   const venueReports = results.map((result, index) => result.status === 'fulfilled'
     ? { venue: result.value.venue, status: 'HEALTHY', marketCount: result.value.rows.length, durationMs: result.value.durationMs }
-    : { venue: calls[index][0], status: 'FAILED', marketCount: 0, durationMs: result.reason?.venueDurationMs, error: result.reason?.message || String(result.reason) });
+    : { venue: calls[index][0], status: 'FAILED', marketCount: 0, durationMs: result.reason?.venueDurationMs, backoffRemainingMs: result.reason?.backoffRemainingMs, error: result.reason?.message || String(result.reason) });
   const destinationCatalogs = {
     bybit: new Map(rows.filter(market => market.venue === 'Bybit').map(market => [market.symbol, market])),
     hyperliquid: new Map(rows.filter(market => market.venue === 'Hyperliquid').map(market => [market.symbol, market])),

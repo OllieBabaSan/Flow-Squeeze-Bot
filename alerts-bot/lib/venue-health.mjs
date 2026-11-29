@@ -11,11 +11,18 @@ export function updateVenueHealth(existing = {}, reports = [], now = Date.now())
   for (const report of reports) {
     const venue = String(report.venue || 'UNKNOWN');
     const previous = state.venues[venue] || {};
+    if (report.backoffRemainingMs > 0) {
+      state.venues[venue] = { ...previous, backoffSkips: Number(previous.backoffSkips || 0) + 1,
+        backoffRemainingMs: report.backoffRemainingMs };
+      continue;
+    }
     const status = report.status || (report.ok ? 'HEALTHY' : 'FAILED');
     const healthy = status === 'HEALTHY';
     const failed = status === 'FAILED';
     const next = {
       attempts: Number(previous.attempts || 0) + 1,
+      backoffSkips: Number(previous.backoffSkips || 0),
+      backoffRemainingMs: 0,
       successes: Number(previous.successes || 0) + (healthy ? 1 : 0),
       partials: Number(previous.partials || 0) + (status === 'PARTIAL' ? 1 : 0),
       failures: Number(previous.failures || 0) + (failed ? 1 : 0),
@@ -35,7 +42,8 @@ export function updateVenueHealth(existing = {}, reports = [], now = Date.now())
     };
     if (previous.status && previous.status !== status) {
       events.push({ at: new Date(now).toISOString(), venue, from: previous.status, to: status,
-        event: healthy ? 'RECOVERED' : status === 'PARTIAL' ? 'DEGRADED' : 'FAILED', report });
+        event: healthy ? 'RECOVERED' : status === 'PARTIAL' ? 'DEGRADED' : 'FAILED',
+        ...(healthy && previous.lastSuccessAt ? { gapSinceLastSuccessMs: now - Date.parse(previous.lastSuccessAt) } : {}), report });
     } else if (!previous.status && !healthy) {
       events.push({ at: new Date(now).toISOString(), venue, from: null, to: status,
         event: status === 'PARTIAL' ? 'DEGRADED' : 'FAILED', report });
