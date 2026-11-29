@@ -17,7 +17,7 @@ let catalog = new Map();
 let lastCatalogAtMs = 0;
 let lastError = null;
 let catalogRefreshPromise = null;
-let catalogRefreshError = null;
+let catalogIncident = null;
 const bookRefreshes = new Map();
 const bookRefreshErrors = new Map();
 
@@ -70,12 +70,28 @@ async function refreshCatalog() {
     }
     catalog = refreshed;
     lastCatalogAtMs = Date.now();
-    if (catalogRefreshError) await record('CATALOG_REFRESH_RECOVERED', { previousError: catalogRefreshError });
-    catalogRefreshError = null;
+    if (catalogIncident) {
+      await record('CATALOG_REFRESH_RECOVERED', {
+        previousError: catalogIncident.error,
+        incidentStartedAt: new Date(catalogIncident.startedAtMs).toISOString(),
+        durationMs: lastCatalogAtMs - catalogIncident.startedAtMs,
+        failedAttempts: catalogIncident.failedAttempts,
+        errorTypes: catalogIncident.errorTypes,
+      });
+      catalogIncident = null;
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message !== catalogRefreshError) await record('CATALOG_REFRESH_ERROR', { error: message });
-    catalogRefreshError = message;
+    const changed = message !== catalogIncident?.error;
+    catalogIncident ??= { startedAtMs: Date.now(), failedAttempts: 0, errorTypes: [] };
+    catalogIncident.error = message;
+    catalogIncident.failedAttempts += 1;
+    if (!catalogIncident.errorTypes.includes(message)) catalogIncident.errorTypes.push(message);
+    if (changed) await record('CATALOG_REFRESH_ERROR', {
+      error: message,
+      incidentStartedAt: new Date(catalogIncident.startedAtMs).toISOString(),
+      failedAttempts: catalogIncident.failedAttempts,
+    });
   }
 }
 
@@ -118,7 +134,7 @@ async function cycle() {
 
 await record('CACHE_STARTED', { catalogIntervalMs, cycleIntervalMs, consumerDirs });
 await scheduleCatalogRefresh();
-if (!catalog.size) throw new Error(`Unable to initialize shared Hyperliquid catalog${catalogRefreshError ? `: ${catalogRefreshError}` : ''}`);
+if (!catalog.size) throw new Error(`Unable to initialize shared Hyperliquid catalog${catalogIncident ? `: ${catalogIncident.error}` : ''}`);
 try {
   while (true) {
     const started = Date.now();

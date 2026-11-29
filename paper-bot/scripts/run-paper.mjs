@@ -464,6 +464,9 @@ try {
           incidentStartedAt: new Date(incidentStartedAtMs).toISOString(),
           durationMs: recoveredAtMs - incidentStartedAtMs,
           failedCycles: Number(state.lastCycleError.count || 1),
+          errorTypes: state.lastCycleError.errorTypes || [],
+          affectedCandidateIds: state.lastCycleError.affectedCandidateIds || [],
+          affectedPositionIds: state.lastCycleError.affectedPositionIds || [],
         });
         state.lastCycleError = null;
         await writeJson(statePath, state);
@@ -472,15 +475,25 @@ try {
       const message = error instanceof Error ? error.stack || error.message : String(error);
       const now = Date.now();
       const fingerprint = normalizeCacheErrorFingerprint(error instanceof Error ? error.message : error);
-      const sameIncident = state.lastCycleError?.active && state.lastCycleError.fingerprint === fingerprint;
+      const sameIncident = state.lastCycleError?.active;
       const incident = sameIncident ? state.lastCycleError : {
         active: true, fingerprint, message, startedAtMs: now, recordedAtMs: 0, count: 0,
       };
+      const changed = sameIncident && incident.fingerprint !== fingerprint;
+      incident.fingerprint = fingerprint;
+      incident.message = message;
+      incident.errorTypes = [...new Set([...(incident.errorTypes || []), fingerprint])];
+      incident.affectedCandidateIds = [...new Set([...(incident.affectedCandidateIds || []), ...Object.keys(state.candidates)])];
+      incident.affectedPositionIds = [...new Set([...(incident.affectedPositionIds || []), ...Object.keys(state.positions)])];
       incident.count += 1;
-      if (!sameIncident || now - Number(incident.recordedAtMs || 0) >= 15 * 60_000) {
-        await record(sameIncident ? 'CYCLE_ERROR_SUMMARY' : 'CYCLE_ERROR', {
+      if (!sameIncident || changed || now - Number(incident.recordedAtMs || 0) >= 15 * 60_000) {
+        await record(!sameIncident ? 'CYCLE_ERROR' : changed ? 'CYCLE_ERROR_CHANGED' : 'CYCLE_ERROR_SUMMARY', {
           error: message, fingerprint, incidentStartedAt: new Date(incident.startedAtMs).toISOString(),
           failedCycles: incident.count,
+          durationMs: now - incident.startedAtMs,
+          errorTypes: incident.errorTypes,
+          affectedCandidateIds: incident.affectedCandidateIds,
+          affectedPositionIds: incident.affectedPositionIds,
         });
         incident.recordedAtMs = now;
       }

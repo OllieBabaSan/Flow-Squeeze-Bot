@@ -42,6 +42,9 @@ const missedShadowExitDeferrals = analyticalRows.filter(row => row.type === 'MIS
 const receivedSignals = rows.filter(row => row.type === 'SIGNAL_RECEIVED');
 const cycleErrors = rows.filter(row => row.type === 'CYCLE_ERROR');
 const cycleRecoveries = rows.filter(row => row.type === 'CYCLE_RECOVERED');
+const measuredIncidents = cycleRecoveries.filter(row => Array.isArray(row.errorTypes));
+const affectedCandidateIds = new Set(measuredIncidents.flatMap(row => row.affectedCandidateIds || []));
+const affectedPositionIds = new Set(measuredIncidents.flatMap(row => row.affectedPositionIds || []));
 const percentile = (values, fraction) => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -153,6 +156,14 @@ console.log(JSON.stringify({
   instrumentation: {
     cycleErrors: cycleErrors.length,
     cycleRecoveries: cycleRecoveries.length,
+    measuredIncidentDurationMs: measuredIncidents.reduce((sum, row) => sum + row.durationMs, 0),
+    measuredIncidents: measuredIncidents.length,
+    affectedCandidates: affectedCandidateIds.size,
+    affectedCandidateDecisions: counts(rows.filter(row =>
+      affectedCandidateIds.has(row.signalId) && ['PAPER_ENTRY', 'TRADE_REJECTED'].includes(row.type)
+    ).map(row => row.reason || row.type)),
+    affectedPositions: affectedPositionIds.size,
+    affectedPositionExits: counts(exits.filter(row => affectedPositionIds.has(row.signalId)).map(row => row.reason)),
     unresolvedCycleError: state?.lastCycleError || null,
     lastCycleErrorAt: cycleErrors.at(-1)?.at || null,
     lastCycleRecoveryAt: cycleRecoveries.at(-1)?.at || null,
