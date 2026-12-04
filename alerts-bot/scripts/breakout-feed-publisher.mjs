@@ -19,7 +19,7 @@ async function pushLatest() {
       'oai-sites-authorization': `Bearer ${sitesToken}`,
     },
     body,
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`dashboard push HTTP ${response.status}`);
   lastPushedAt = feed.generatedAt;
