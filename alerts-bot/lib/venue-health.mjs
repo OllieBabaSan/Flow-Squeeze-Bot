@@ -1,11 +1,18 @@
 export const VENUE_HEALTH_VERSION = 1;
 
-export function updateVenueHealth(existing = {}, reports = [], now = Date.now()) {
+// Transport codes distinguish DNS, connection, and timeout errors without logging request URLs.
+export function transportErrorCode(error) {
+  const code = error?.cause?.code ?? error?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : null;
+}
+
+export function updateVenueHealth(existing = {}, reports = [], now = Date.now(), scan = null) {
   const state = {
     schemaVersion: VENUE_HEALTH_VERSION,
     startedAt: existing.startedAt || new Date(now).toISOString(),
     updatedAt: new Date(now).toISOString(),
     venues: { ...(existing.venues || {}) },
+    ...(existing.scan ? { scan: existing.scan } : {}),
   };
   const events = [];
   for (const report of reports) {
@@ -36,6 +43,7 @@ export function updateVenueHealth(existing = {}, reports = [], now = Date.now())
       retryAttempts: Number(report.retryAttempts || 0),
       concurrency: Number(report.concurrency || 0),
       lastError: report.error ? String(report.error) : null,
+      lastErrorCode: report.errorCode || null,
       lastAttemptAt: new Date(now).toISOString(),
       lastSuccessAt: failed ? previous.lastSuccessAt || null : new Date(now).toISOString(),
       lastFailureAt: failed || status === 'PARTIAL' ? new Date(now).toISOString() : previous.lastFailureAt || null,
@@ -49,6 +57,28 @@ export function updateVenueHealth(existing = {}, reports = [], now = Date.now())
         event: status === 'PARTIAL' ? 'DEGRADED' : 'FAILED', report });
     }
     state.venues[venue] = next;
+  }
+  if (scan) {
+    const previous = existing.scan || {};
+    const at = new Date(now).toISOString();
+    const unavailable = scan.marketCount === 0;
+    state.scan = {
+      lastUsableAt: unavailable ? previous.lastUsableAt || null : at,
+      unavailableSince: unavailable ? previous.unavailableSince || at : null,
+      consecutiveUnavailable: unavailable ? (previous.consecutiveUnavailable || 0) + 1 : 0,
+    };
+    if (unavailable && !previous.unavailableSince) {
+      events.push({ at, venue: 'SCAN', event: 'NO_PRIMARY_MARKETS',
+        attemptedVenues: reports.filter(r => !r.backoffRemainingMs).map(r => ({ venue: r.venue, error: r.error, errorCode: r.errorCode })),
+        cooldownVenues: reports.filter(r => r.backoffRemainingMs).map(r => r.venue),
+        skippedSecondaryVenues: scan.skippedSecondaryVenues });
+    } else if (!unavailable && previous.unavailableSince) {
+      events.push({ at, venue: 'SCAN', event: 'SCAN_RECOVERED',
+        unavailableSince: previous.unavailableSince,
+        unavailableDurationMs: now - Date.parse(previous.unavailableSince),
+        gapSinceLastUsableMs: previous.lastUsableAt ? now - Date.parse(previous.lastUsableAt) : null,
+        unavailableScans: previous.consecutiveUnavailable });
+    }
   }
   return { state, events };
 }

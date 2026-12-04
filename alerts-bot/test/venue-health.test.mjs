@@ -1,6 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateVenueHealth, venueHealthSummary } from '../lib/venue-health.mjs';
+import { transportErrorCode, updateVenueHealth, venueHealthSummary } from '../lib/venue-health.mjs';
+
+test('preserves an aborted primary scan and measures recovery without counting skipped venues', () => {
+  const ready = [{ venue: 'Bybit', status: 'HEALTHY', marketCount: 80 }];
+  const failed = [{ venue: 'Bybit', status: 'FAILED', error: 'fetch failed', errorCode: 'EAI_AGAIN' },
+    { venue: 'Hyperliquid', backoffRemainingMs: 20000 }];
+  const scan = { marketCount: 0, skippedSecondaryVenues: ['Binance', 'OKX', 'Bitget'] };
+  let { state } = updateVenueHealth({}, ready, 1000, { marketCount: 80 });
+  const first = updateVenueHealth(state, failed, 21000, scan);
+  const incident = first.events.find(event => event.event === 'NO_PRIMARY_MARKETS');
+  assert.equal(incident.attemptedVenues[0].errorCode, 'EAI_AGAIN');
+  assert.deepEqual(incident.cooldownVenues, ['Hyperliquid']);
+  assert.deepEqual(incident.skippedSecondaryVenues, scan.skippedSecondaryVenues);
+  assert.equal(first.state.venues.Binance, undefined);
+  const second = updateVenueHealth(first.state, failed, 41000, scan);
+  assert.equal(second.events.length, 0);
+  const end = updateVenueHealth(second.state, ready, 61000, { marketCount: 80 });
+  const recovered = end.events.find(event => event.event === 'SCAN_RECOVERED');
+  assert.equal(recovered.unavailableScans, 2);
+  assert.equal(recovered.unavailableDurationMs, 40000);
+  assert.equal(recovered.gapSinceLastUsableMs, 60000);
+  assert.equal(end.state.scan.unavailableSince, null);
+  assert.equal(transportErrorCode({ cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }), 'UND_ERR_CONNECT_TIMEOUT');
+  assert.equal(transportErrorCode({ code: 'arbitrary text' }), null);
+});
 
 test('counts cooldown skips separately and measures the quote gap on recovery', () => {
   const report = { venue: 'Hyperliquid', status: 'HEALTHY', marketCount: 2 };

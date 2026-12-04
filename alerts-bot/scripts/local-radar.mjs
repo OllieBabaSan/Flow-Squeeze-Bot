@@ -22,7 +22,7 @@ import { findPerpDexVenues, perpDexAlertField, refreshPerpDexCatalogs } from '..
 import { readJsonWithBackup, writeJsonAtomic } from '../lib/state-file.mjs';
 import { createRateLimitBackoff, flowAlertCooldownMs } from '../lib/runtime-policy.mjs';
 import { contractAddressLabel, hasVerifiedContract, isMemeToken, registryLabel, resolveTrackedToken } from '../lib/token-registry.mjs';
-import { updateVenueHealth, venueHealthSummary } from '../lib/venue-health.mjs';
+import { transportErrorCode, updateVenueHealth, venueHealthSummary } from '../lib/venue-health.mjs';
 import { summarizeVenueDivergence } from '../lib/venue-divergence.mjs';
 import { fetchHyperliquidTopOfBook } from '../lib/hyperliquid-book.mjs';
 
@@ -162,15 +162,23 @@ async function markets(now) {
   }));
   const rows = results.flatMap(result => result.status === 'fulfilled' ? result.value.rows : []);
   const venueReports = results.map((result, index) => result.status === 'fulfilled'
-    ? { venue: result.value.venue, status: 'HEALTHY', marketCount: result.value.rows.length, durationMs: result.value.durationMs }
-    : { venue: calls[index][0], status: 'FAILED', marketCount: 0, durationMs: result.reason?.venueDurationMs, backoffRemainingMs: result.reason?.backoffRemainingMs, error: result.reason?.message || String(result.reason) });
+    ? { venue: result.value.venue, status: result.value.rows.length ? 'HEALTHY' : 'FAILED',
+      marketCount: result.value.rows.length, durationMs: result.value.durationMs,
+      ...(result.value.rows.length ? {} : { error: 'No usable markets in response' }) }
+    : { venue: calls[index][0], status: 'FAILED', marketCount: 0, durationMs: result.reason?.venueDurationMs, backoffRemainingMs: result.reason?.backoffRemainingMs, errorCode: transportErrorCode(result.reason), error: result.reason?.message || String(result.reason) });
   const destinationCatalogs = {
     bybit: new Map(rows.filter(market => market.venue === 'Bybit').map(market => [market.symbol, market])),
     hyperliquid: new Map(rows.filter(market => market.venue === 'Hyperliquid').map(market => [market.symbol, market])),
     binance: new Map(),
   };
   const failures = results.flatMap((result, index) => result.status === 'rejected' ? [`${calls[index][0]}: ${result.reason?.message || result.reason}`] : []);
-  if (!rows.length) throw new Error('All Flow/Squeeze venues failed');
+  if (!rows.length) {
+    rows.venueReports = venueReports;
+    rows.failures = failures;
+    rows.skippedSecondaryVenues = ['Binance', 'OKX', 'Bitget'].filter(venue =>
+      String(process.env[`${venue.toUpperCase()}_FLOW_SHADOW_ENABLED`] || 'true').toLowerCase() !== 'false');
+    return rows;
+  }
   const liveHyperliquidSymbols = rows.filter(market => market.venue === 'Hyperliquid').map(market => market.symbol);
   if (!liveHyperliquidSymbols.length && !hyperliquidUniverseRuntime) {
     hyperliquidUniverseRuntime = await readJsonWithBackup(paths.hyperliquidUniverse, { symbols: [], updatedAtMs: 0 });
@@ -388,10 +396,13 @@ async function scan() {
   void refreshPerpDexCatalogs({ now }).catch(() => []);
   const rows = await markets(now);
   venueHealthRuntime ||= await readJsonWithBackup(paths.venueHealth, { venues: {} });
-  const venueHealthUpdate = updateVenueHealth(venueHealthRuntime, rows.venueReports, now);
+  const venueHealthUpdate = updateVenueHealth(venueHealthRuntime, rows.venueReports, now, {
+    marketCount: rows.length, skippedSecondaryVenues: rows.skippedSecondaryVenues,
+  });
   venueHealthRuntime = venueHealthUpdate.state;
   await writeJsonAtomic(paths.venueHealth, venueHealthRuntime);
   if (venueHealthUpdate.events.length) await writeFile(paths.venueHealthHistory, `${venueHealthUpdate.events.map(event => JSON.stringify(event)).join('\n')}\n`, { flag: 'a' });
+  if (!rows.length) throw new Error(`No usable primary venue markets: ${rows.failures.join(' | ') || 'empty response'}`);
   const regime = classifyMarketRegime(rows);
   const byKey = new Map(rows.map(row => [`${row.venue}:${row.symbol}`, row]));
   const quotes = new Map(); const breakoutQueue = []; const activeBreakouts = [];
