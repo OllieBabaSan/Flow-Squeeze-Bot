@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { transportErrorCode } from '../lib/venue-health.mjs';
 
 const file = process.env.BREAKOUT_FEED_FILE || '/var/lib/flow-squeeze/alerts-data/breakout-live-feed.json';
 const dashboardUrl = process.env.BREAKOUT_DASHBOARD_URL;
@@ -23,12 +24,22 @@ async function pushLatest() {
   });
   if (!response.ok) throw new Error(`dashboard push HTTP ${response.status}`);
   lastPushedAt = feed.generatedAt;
-  console.log(`pushed ${lastPushedAt} active=${feed.activeCount}`);
+  return { feed, serverTimingPresent: response.headers.has('server-timing') };
 }
 
 console.log('breakout dashboard publisher started');
 for (;;) {
-  try { await pushLatest(); }
-  catch (error) { console.error(`push_failed ${error.message || error}`); }
+  const startedAt = performance.now();
+  try {
+    const result = await pushLatest();
+    if (result) {
+      const { feed, serverTimingPresent } = result;
+      const feedAgeMs = Math.round(Date.now() - Date.parse(feed.generatedAt));
+      console.log(`pushed ${feed.generatedAt} active=${feed.activeCount} feedAgeMs=${feedAgeMs} serverTimingPresent=${serverTimingPresent} durationMs=${Math.round(performance.now() - startedAt)}`);
+    }
+  } catch (error) {
+    const code = transportErrorCode(error);
+    console.error(`push_failed ${error.message || error}${code ? ` code=${code}` : ''} durationMs=${Math.round(performance.now() - startedAt)}`);
+  }
   await new Promise(resolve => setTimeout(resolve, 5_000));
 }

@@ -8,13 +8,15 @@ const cutoff = Date.now() - sinceHours * 3600_000;
 const readJson = async (name, fallback) => { try { return JSON.parse(await readFile(resolve(dataDir, name), 'utf8')); } catch { return fallback; } };
 const readJsonl = async name => { try { return (await readFile(resolve(dataDir, name), 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); } catch { return []; } };
 
-const state = await readJson('venue-health.json', { venues: {} });
-const events = (await readJsonl('venue-health-history.jsonl')).filter(event => Date.parse(event.at) >= cutoff);
+const prefix = process.argv.includes('--breakout') ? 'breakout-' : '';
+const state = await readJson(`${prefix}venue-health.json`, { venues: {} });
+const events = (await readJsonl(`${prefix}venue-health-history.jsonl`)).filter(event => Date.parse(event.at) >= cutoff);
 console.log(JSON.stringify({
   generatedAt: new Date().toISOString(),
   sinceHours,
   updatedAt: state.updatedAt || null,
   venues: state.venues || {},
+  scan: state.scan || null,
   eventCounts: Object.fromEntries([...Map.groupBy(events, event => `${event.venue}:${event.event}`)].map(([key, rows]) => [key, rows.length])),
   events,
 }, null, 2));

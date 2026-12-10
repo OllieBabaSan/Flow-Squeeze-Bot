@@ -3,6 +3,10 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const BREAKOUT_HORIZONS = [1, 3, 5, 10, 15, 30, 60, 120];
+const extendedHorizons = [240, 720, 1440];
+const extendedStartingAt = Date.parse(process.env.BREAKOUT_EXTENDED_HORIZONS_FROM || '');
+const extendedTrackingMs = 25 * 60 * 60_000;
+const observationGraceMs = 5 * 60_000;
 
 export function createBreakoutOutcomeStore({ databasePath, maximumActiveRecords = 2000 } = {}) {
   let database;
@@ -82,7 +86,11 @@ export function createBreakoutOutcomeStore({ databasePath, maximumActiveRecords 
     },
     observe: async (quotes, now = Date.now()) => {
       const db = await open();
-      const rows = db.prepare('SELECT * FROM breakout_records WHERE completed_at_ms IS NULL').all();
+      const cutoff = Math.max(extendedStartingAt, now - extendedTrackingMs);
+      const rows = db.prepare(`SELECT * FROM breakout_records
+        WHERE completed_at_ms IS NULL OR (entry_at_ms >= ? AND NOT EXISTS
+          (SELECT 1 FROM breakout_outcomes WHERE record_id = breakout_records.id AND horizon_minutes = 1440))`)
+        .all(Number.isFinite(cutoff) ? cutoff : now + 1);
       const outcomes = [];
       const hasOutcome = db.prepare('SELECT 1 FROM breakout_outcomes WHERE record_id = ? AND horizon_minutes = ?');
       const insertOutcome = db.prepare(`INSERT OR IGNORE INTO breakout_outcomes
@@ -99,14 +107,20 @@ export function createBreakoutOutcomeStore({ databasePath, maximumActiveRecords 
         const directed = raw * (record.direction === 'BEARISH' ? -1 : 1);
         const favorable = Math.max(Number(record.max_favorable_pct || 0), directed);
         const adverse = Math.min(Number(record.max_adverse_pct || 0), directed);
-        for (const horizon of BREAKOUT_HORIZONS) {
+        const prospective = Number.isFinite(extendedStartingAt) && record.entry_at_ms >= extendedStartingAt;
+        const horizons = prospective ? [...BREAKOUT_HORIZONS, ...extendedHorizons] : BREAKOUT_HORIZONS;
+        for (const horizon of horizons) {
           if (elapsedMinutes < horizon || hasOutcome.get(record.id, horizon)) continue;
+          if (extendedHorizons.includes(horizon) &&
+              now - record.entry_at_ms - horizon * 60_000 > observationGraceMs) continue;
+          if (record.completed_at_ms !== null && !extendedHorizons.includes(horizon)) continue;
+
           insertOutcome.run(record.id, horizon, now, price, directed, favorable, adverse);
           outcomes.push({ id: record.id, kind: 'breakout-shadow', symbol: record.symbol,
             direction: record.direction, horizonMinutes: horizon, observedAt: new Date(now).toISOString(),
             price, directedReturnPct: directed, maxFavorablePct: favorable, maxAdversePct: adverse });
         }
-        const completedAt = elapsedMinutes >= 120 ? now : null;
+        const completedAt = record.completed_at_ms ?? (elapsedMinutes >= 120 ? now : null);
         updateRecord.run(favorable, adverse, price, now, completedAt, record.id);
       }
       return outcomes;
